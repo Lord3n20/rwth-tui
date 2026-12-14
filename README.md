@@ -4,7 +4,7 @@ Inoffizielle Terminal-Oberfläche (Textual) für RWTHonline: Leistungen und Note
 Prüfungsanmeldungen und eine Studienplanung, ohne Browser.
 
 - **Leistungen**: Noten, ECTS, Schnitt; nicht bestanden rot, ungültig durchgestrichen.
-- **Anmeldungen**: LV-Anmeldungen des gewählten Semesters samt Abmeldefrist und zugehörigem Modul.
+- **Anmeldungen**: LV-Anmeldungen des gewählten Semesters samt Abmeldefrist, zugehörigem Modul und dessen ECTS.
 - **Prüfungen**: angemeldete Prüfungen.
 - **Plan**: Module aus „Mein Studium“ auf Semester verteilen und mit dem Semesterplan der Uni
   (30 ECTS je Semester) vergleichen. Ungeplante Module stehen als Vorschlag im empfohlenen Semester;
