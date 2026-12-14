@@ -78,12 +78,17 @@ async def main():
             await pilot.pause(0.3)
             store = json.loads((OUT / "config/rwth-tui/plan.json").read_text())["_courses"]
             print("von Hand zugeordnet:", store)
-            assert plain(regs.get_row_at(0)[3]).endswith("✎"), "Spalte Modul zeigt die Zuordnung nicht"
-            await pilot.press("p")  # in der ersten LV die Prüfung ablegen
+            assert "✎" in plain(regs.get_row_at(0)[3]), "Spalte Modul zeigt die Zuordnung nicht"
+            auto = plain(regs.get_row_at(0)[3]).endswith("P")
+            print("Prüfung automatisch zugeordnet:", sorted(app.auto_exams()))
+            await pilot.press("p")  # umschalten: automatisch erkannte abwählen, sonst wählen
             await pilot.pause(0.3)
-            exams = json.loads((OUT / "config/rwth-tui/plan.json").read_text())["_exams"]
-            print("Prüfung markiert:", exams)
-            assert plain(regs.get_row_at(0)[3]).endswith("P"), "p markiert keine Prüfung"
+            store = json.loads((OUT / "config/rwth-tui/plan.json").read_text())
+            print("Prüfung umgeschaltet:", store["_exams"], "abgewählt:", store["_no_exams"])
+            assert plain(regs.get_row_at(0)[3]).endswith("P") != auto, "p schaltet die Prüfung nicht um"
+            await pilot.press("p")
+            await pilot.pause(0.3)
+            assert plain(regs.get_row_at(0)[3]).endswith("P") == auto, "p schaltet nicht zurück"
             dump(app.query_one("#plan"))
     print("Screenshots in", OUT)
 
