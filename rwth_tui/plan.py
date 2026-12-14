@@ -303,6 +303,13 @@ def module_credits(m):
     return {m.total} | {(e.get("progressInfo") or {}).get("totalCredits") for e in m.exams()}
 
 
+def exam_credits(modules, element_ids):
+    """(ECTS, Name) der Teilprüfung im Studienplan; None, wenn keine oder mehrere mit verschiedenen ECTS passen."""
+    found = [e for m in modules for e in m.exams() if e.get("elementId") in element_ids]
+    credits = {(e.get("progressInfo") or {}).get("totalCredits") for e in found}
+    return (credits.pop(), val(found[0]["name"])) if len(credits) == 1 else None
+
+
 def match_achievements(modules, achievements, title):
     """{Modul: [Leistungen]}; jede Leistung nur beim am besten passenden Modul. Passen die ECTS der Leistung
     zu einem Modul oder seiner Teilprüfung, kommen nur solche in Frage („Seminar Theologie“ mit 10 ECTS
@@ -345,14 +352,14 @@ def _faculty(number):
 
 
 def auto_exam_courses(exams, regs):
-    """{LV-id} der LV-Anmeldungen, zu denen eine angemeldete Prüfung gehört. RWTHonline verknüpft das nur, wenn
+    """{LV-id: Prüfung} der LV-Anmeldungen, zu denen eine angemeldete Prüfung gehört. RWTHonline verknüpft das nur, wenn
     die Prüfung an der LV selbst hängt (gleiche courseId); sonst gibt es eine eigene Prüfungs-LV („71.PV00001
     Prüfung zu den Vorlesungen Argumentationstheorie und Einführung in die Ethik“). Die gehört zu LVs desselben
     Semesters und Fachbereichs (Nummer vor dem Punkt) mit gemeinsamen Wörtern; Wörter aus dem Namen des
     Lehrstuhls zählen wenig, die Art (Seminar/Vorlesung) etwas, verschiedene Teilnummern schließen aus. Eine
     Prüfung kann mehrere LVs abdecken, jede LV gehört zur bestpassenden Prüfung."""
     ids = {str(r["course"]["id"]) for r in regs}
-    direct = {str(e.get("courseId")) for e in exams} & ids
+    direct = {str(e.get("courseId")): e for e in exams if str(e.get("courseId")) in ids}
     best = {}
     for e in exams:
         if str(e.get("courseId")) in direct:
@@ -376,5 +383,5 @@ def auto_exam_courses(exams, regs):
                 continue
             score = sum(0.25 if w in org else 1 for w in shared) + 0.5 * len(nums & their_nums) + 0.5 * art
             if score > best.get(cid, (0,))[0]:
-                best[cid] = (score, e.get("id"))
-    return direct | set(best)
+                best[cid] = (score, e)
+    return direct | {cid: e for cid, (_, e) in best.items()}

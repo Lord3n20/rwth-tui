@@ -163,6 +163,17 @@ class Rwth:
     def registered_exams(self):
         return self.get("slc.xm.exr/registered-exams", **{"$ctx": CTX})["examOffers"]
 
+    def exam_elements(self, exam):
+        """Studienplan-Knoten (elementId), zu denen RWTHonline eine angemeldete Prüfung zählt – [] bei Fehlern."""
+        try:
+            groups = self.get(f"slc.cm.curriculumcontext/potential/{exam['studyBasicInfoLibId']}/{exam['courseId']}"
+                              "/potentialCurriculumExamContexts", preliminaryRegistrationPossible="false")
+            return [entry["curriculumPositionPathDto"]["path"][-1]["elementId"]
+                    for g in groups.get("potentialContexts") or [] for entry in g.get("groupEntries") or []
+                    if (entry.get("curriculumPositionPathDto") or {}).get("path")]
+        except (RwthError, KeyError):
+            return []
+
     def curriculum(self, study):
         """Module (offen/laufend/erledigt), empfohlener Studienverlauf und Bereiche aus „Mein Studium“."""
         root = study["myStudyLink"]["href"].split("/ee/rest/", 1)[1]

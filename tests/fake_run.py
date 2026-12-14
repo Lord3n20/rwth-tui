@@ -70,9 +70,12 @@ async def main():
         await pilot.pause(0.5)
         app.save_screenshot("anmeldungen.svg", str(OUT))
         dump(regs)
-        for i, r in enumerate(app.regs):
-            m = app.module_of(r)
-            assert plain(regs.get_row_at(i)[4]) == (str(m.total or "") if m else ""), "Spalte ECTS passt nicht zum Modul"
+        print("Prüfungen:")
+        dump(app.query_one("#exams"))
+        for i, r in enumerate(app.regs):  # ECTS kommen aus der Prüfung, die zur LV gehört
+            exam = app.auto_exams().get(str(r["course"]["id"]))
+            if exam:
+                assert plain(regs.get_row_at(i)[4]) == app.exam_credits(exam)[0] != "", "Spalte ECTS passt nicht zur Prüfung"
         if app.regs:
             await pilot.press("z")
             await pilot.pause(0.3)
