@@ -418,11 +418,44 @@ class RwthApp(App):
     def ects_until(self, key):
         """Erreicht bis einschließlich Semester key plus dort und vorher Verplantes (Laufendes nur der Rest)."""
         done, _ = summary([a for a in self.study_achievements() if a["semesterLibDto"]["key"] <= key])
-        return done, sum(m.remaining for m in self.study_modules() or []
-                         if not m.done and m.planned and m.planned <= key)
+        keys = {m.planned for m in self.study_modules() or [] if m.planned and not m.done} | set(self.registered_ects())
+        return done, sum(self.planned_ects(k) for k in keys if k <= key)
+
+    def registered_ects(self):
+        """{Semester: {Modulnummer: ECTS}} der angemeldeten, noch nicht bestandenen Prüfungen; jede Teilprüfung
+        zählt einmal. Leer, solange RWTHonline nicht zu jeder die Stelle im Studienplan nennt."""
+        study = self.study()
+        nodes = {e["elementId"]: (m, e.get("progressInfo") or {}) for m in self.study_modules() or [] for e in m.exams()}
+        terms, result, seen = {str(t["id"]): t["key"] for t in self.all_semesters}, {}, set()
+        for exam in self.exams:
+            if not study or exam.get("studyBasicInfoLibId") != study["studyId"]:
+                continue
+            node = next((n for n in self.exam_elements.get(exam["id"]) or [] if n in nodes), None)
+            key = terms.get(str(exam.get("courseSemesterId")))
+            if node is None or key is None:
+                return {}
+            m, info = nodes[node]
+            if node not in seen and not info.get("success"):
+                seen.add(node)
+                mine = result.setdefault(key, {})
+                mine[m.code] = mine.get(m.code, 0) + (info.get("totalCredits") or 0)
+        return result
+
+    def planned_in(self, key):
+        """{Modulnummer: ECTS}, die in Semester key dazukommen sollen. Sind dort Prüfungen angemeldet, zählen
+        diese und von Hand Eingeplantes; sonst der Rest aller dort verplanten Module."""
+        registered = self.registered_ects()
+        result = dict(registered.get(key, {}))
+        by_hand = self.plan_store.explicit(self.study()["studyId"]) if self.study() else set()
+        for m in self.study_modules() or []:
+            if m.done or m.planned != key or m.code in result or registered.get(key) and m.code not in by_hand:
+                continue
+            elsewhere = sum(mine.get(m.code, 0) for mine in registered.values())
+            result[m.code] = max(m.remaining - elsewhere, 0)
+        return result
 
     def planned_ects(self, key):
-        return sum(m.remaining for m in self.study_modules() or [] if not m.done and m.planned == key)
+        return sum(self.planned_in(key).values())
 
     def fill_terms(self):
         """Semester vom ersten mit Leistungen bis zum nächsten nach dem aktuellen, dazu künftige
@@ -530,6 +563,7 @@ class RwthApp(App):
         table.clear()
         now = datetime.now().isoformat()
         for r in regs:
+            shared = self.shared_exam(r)
             c = r["course"]
             status = r.get("courseGroupRegistrationStatusType", {}).get("key", "")
             dereg = val(r.get("deregistrationEnd"))
@@ -539,7 +573,7 @@ class RwthApp(App):
             elif dereg:
                 dereg_text = f"[dim]{dereg_text}[/]"
             table.add_row(c["courseTypeDto"]["key"], STATUS.get(status, status), dereg_text, self.module_cell(r),
-                          self.reg_credits(r)[0],
+                          "[dim]↑[/]" if shared and shared[0] is not r else self.reg_credits(r)[0],
                           escape(val(c["courseTitle"])), escape(r.get("courseGroupName") or ""))
         self.refresh_detail()
 
@@ -562,6 +596,20 @@ class RwthApp(App):
             return self.exam_credits(exam) if self.has_exam(r) else ("", "")
         a = self.taken_exam(r)
         return (str(a.get("credits") or ""), achievement_title(a)) if a else ("", "")
+
+    def shared_exam(self, r):
+        """Alle angezeigten LV-Anmeldungen mit derselben Prüfung wie r (auch r), [] ohne gemeinsame Prüfung.
+        Deren ECTS stehen nur bei der ersten, bei den anderen ein ↑."""
+        def exam_id(x):
+            exam = self.auto_exams().get(str(x["course"]["id"]))
+            if exam:
+                return ("exam", exam["id"]) if self.has_exam(x) else None
+            taken = self.taken_exam(x)
+            return ("taken", taken["id"]) if taken else None
+
+        mine = exam_id(r)
+        same = [x for x in self.regs if exam_id(x) == mine] if mine else []
+        return same if len(same) > 1 else []
 
     def taken_exam(self, r):
         """Abgelegte Prüfung (Leistung) zu einer LV-Anmeldung oder None: an derselben LV, sonst wie in
@@ -628,6 +676,8 @@ class RwthApp(App):
         modules = sort_modules(modules)
         term = self.selected_term()
         open_ = [m for m in modules if not m.done]
+        registered = self.registered_ects()
+        counted = {key: self.planned_in(key) for key in registered}
 
         def add_module(m, uni_only=False, key=None, note=""):
             mark, color = self.module_style(m, key)
@@ -645,6 +695,8 @@ class RwthApp(App):
                 note = f"(bestanden {term_label(m.done_term)})" if m.done_term else "(bestanden)"
             if m.suggested and not uni_only and m.planned == key and not m.courses.get(key):
                 note = (note + " " if note else "") + "(Vorschlag)"
+            if not uni_only and not m.done and key in registered and m.planned == key and m.code not in counted[key]:
+                note = (note + " " if note else "") + "(keine Prüfung angemeldet, zählt nicht)"
             if note:
                 name += f"  [dim]{note}[/]"
             if uni_only:
@@ -726,13 +778,19 @@ class RwthApp(App):
                         "nicht nötig" if m.area in full else "fehlt")
                 add_module(m, key=key, note=note)
 
+    def chosen_exams(self, m):
+        """Zahl der angemeldeten oder per p gewählten Prüfungen; eine gemeinsame für mehrere LVs zählt einmal."""
+        auto = self.auto_exams()
+        chosen = [str(r["course"]["id"]) for regs in m.courses.values() for r in regs if self.has_exam(r)]
+        return len({("exam", auto[cid]["id"]) if cid in auto else ("lv", cid) for cid in chosen})
+
     def progress_cells(self, m, key=None):
         """Spalten LV und Prüf. für teils Fertiges: „2+2/4“ (LVs in früheren Semestern + in key / verlangt)
-        und „0/2 2P“ (bestandene/alle Teilprüfungen, P = per Taste p gewählte Prüfungs-LVs). Getrennt, weil
+        und „0/2 2P“ (bestandene/alle Teilprüfungen, P = angemeldete oder per Taste p gewählte Prüfungen). Getrennt, weil
         manche Module mehr LVs verlangen, als sie Prüfungen haben (Konflikt und Konsens: 4 SE, 2 MTP)."""
         key = key or self.current["key"]
         before, now = m.earlier_courses(key), len(m.courses.get(key, []))
-        chosen = sum(1 for regs in m.courses.values() for r in regs if self.has_exam(r))
+        chosen = self.chosen_exams(m)
         if m.done or not (before or chosen):
             return "", ""
         lv = ""
@@ -752,14 +810,14 @@ class RwthApp(App):
         """Dasselbe in Worten fürs Detail."""
         key = self.current["key"]
         before, now = m.earlier_courses(key), len(m.courses.get(key, []))
-        chosen = sum(1 for regs in m.courses.values() for r in regs if self.has_exam(r))
+        chosen = self.chosen_exams(m)
         if m.done or not (before or chosen):
             return ""
         exams = m.exams()
         passed = sum(1 for e in exams if (e.get("progressInfo") or {}).get("success"))
         return " · ".join(filter(None, [
             f"LV {before} besucht" + (f", {now} jetzt belegt" if now else "") + (f", {m.parts} verlangt" if m.parts else ""),
-            f"Prüfungen {passed} von {len(exams)} bestanden" + (f", in {chosen} LV geplant (p)" if chosen else "")]))
+            f"Prüfungen {passed} von {len(exams)} bestanden" + (f", {chosen} angemeldet oder geplant (p)" if chosen else "")]))
 
     def auto_exams(self):
         """{LV-id: Prüfung} mit automatisch zugeordneter angemeldeter Prüfung (je Prüfungssemester abgeglichen)."""
@@ -807,7 +865,7 @@ class RwthApp(App):
         """Semester-Überschrift: eigener Plan gegen 30 ECTS und den Semesterplan der Uni."""
         fs = self.fachsemester(key)
         modules = self.study_modules() or []
-        mine = [m for m in modules if m.planned == key and not m.done]
+        mine = self.planned_in(key)
         uni = [m for m in modules if key in self.uni_keys(m)]
         done, planned = self.ects_until(key)
         if key < self.current["key"]:
@@ -818,7 +876,7 @@ class RwthApp(App):
         else:
             lines = None
         lines = lines or [f"## {term_label(key)} – {fs}. Fachsemester", "",
-                 f"- Geplant: **{sum(m.remaining for m in mine)} ECTS** in {len(mine)} Modulen "
+                 f"- Geplant: **{sum(mine.values())} ECTS** in {len(mine)} Modulen "
                  f"(Uni empfiehlt {ECTS_PER_TERM})",
                  f"- Bis hier: du **{done + planned}** ECTS ({done} erreicht + {planned} geplant), "
                  f"Uni {fs * ECTS_PER_TERM}"]
@@ -916,6 +974,8 @@ class RwthApp(App):
                  f"- Status: **{STATUS.get(status, status)}** – {r.get('requirementsCheckInfo') or ''}",
                  *([f"- Modul: {escape(m.name)}"] if (m := self.module_of(r)) else []),
                  *([f"- ECTS: **{credits}** – {escape(exam)}"] if credits else ["- ECTS: – (keine Prüfung dazu gefunden)"]),
+                 *([f"- Gemeinsame Prüfung (zählt einmal) mit: " + "; ".join(
+                     escape(course_title(x)) for x in shared if x is not r)] if (shared := self.shared_exam(r)) else []),
                  f"- Gruppe: {r.get('courseGroupName') or ''}",
                  f"- Verfahren: {val(r.get('registrationProcedureName'))}",
                  f"- Anmeldung bis: {fmt_dt(r.get('registrationEnd'))}",

@@ -75,7 +75,13 @@ async def main():
         for i, r in enumerate(app.regs):  # ECTS kommen aus der Prüfung, die zur LV gehört
             exam = app.auto_exams().get(str(r["course"]["id"]))
             if exam:
-                assert plain(regs.get_row_at(i)[4]) == app.exam_credits(exam)[0] != "", "Spalte ECTS passt nicht zur Prüfung"
+                shared = app.shared_exam(r)
+                expected = "↑" if shared and shared[0] is not r else app.exam_credits(exam)[0]
+                assert plain(regs.get_row_at(i)[4]) == expected != "", "Spalte ECTS passt nicht zur Prüfung"
+        if app.registered_ects():  # links und im Plan zählt jede Prüfung einmal
+            shown = [plain(regs.get_row_at(i)[4]) for i in range(regs.row_count)]
+            registered = sum(sum(mine.values()) for mine in app.registered_ects().values())
+            print("ECTS angemeldet:", registered, "in der Spalte:", sum(int(x) for x in shown if x.isdigit()))
         if app.regs:
             await pilot.press("z")
             await pilot.pause(0.3)

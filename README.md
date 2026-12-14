@@ -5,7 +5,8 @@ Prüfungsanmeldungen und eine Studienplanung, ohne Browser.
 
 - **Leistungen**: Noten, ECTS, Schnitt; nicht bestanden rot, ungültig durchgestrichen.
 - **Anmeldungen**: LV-Anmeldungen des gewählten Semesters samt Abmeldefrist, zugehörigem Modul und den ECTS der
-  angemeldeten Prüfung (leer ohne Prüfung).
+  angemeldeten Prüfung (leer ohne Prüfung, ↑ = gemeinsame
+  Prüfung, zählt schon weiter oben).
 - **Prüfungen**: angemeldete Prüfungen mit ECTS laut Studienplan.
 - **Plan**: Module aus „Mein Studium“ auf Semester verteilen und mit dem Semesterplan der Uni
   (30 ECTS je Semester) vergleichen. Ungeplante Module stehen als Vorschlag im empfohlenen Semester;
