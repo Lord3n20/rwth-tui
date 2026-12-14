@@ -69,6 +69,10 @@ async def main():
         regs.focus()
         await pilot.pause(0.5)
         app.save_screenshot("anmeldungen.svg", str(OUT))
+        dump(regs)
+        for i, r in enumerate(app.regs):
+            m = app.module_of(r)
+            assert plain(regs.get_row_at(i)[4]) == (str(m.total or "") if m else ""), "Spalte ECTS passt nicht zum Modul"
         if app.regs:
             await pilot.press("z")
             await pilot.pause(0.3)

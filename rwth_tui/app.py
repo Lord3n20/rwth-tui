@@ -204,7 +204,7 @@ class RwthApp(App):
         self.show_uni, self.show_done = False, False
         self.detail_text, self.detail_timer = None, None
         self.query_one("#achievements", DataTable).add_columns("Semester", "Datum", "Note", "ECTS", "Leistung")
-        self.query_one("#registrations", DataTable).add_columns("Art", "Status", "Abmelden bis", "Modul", "Lehrveranstaltung", "Gruppe")
+        self.query_one("#registrations", DataTable).add_columns("Art", "Status", "Abmelden bis", "Modul", "ECTS", "Lehrveranstaltung", "Gruppe")
         self.query_one("#exams", DataTable).add_columns("Datum", "Prüfung", "Status")
         self.query_one("#plan", DataTable).add_columns("", "ECTS", "Uni", "LV", "Prüf.", "Modul")
         self.query_one("#terms", ListView).focus()
@@ -535,8 +535,14 @@ class RwthApp(App):
             elif dereg:
                 dereg_text = f"[dim]{dereg_text}[/]"
             table.add_row(c["courseTypeDto"]["key"], STATUS.get(status, status), dereg_text, self.module_cell(r),
+                          str(m.total or "") if (m := self.module_of(r)) else "",
                           escape(val(c["courseTitle"])), escape(r.get("courseGroupName") or ""))
         self.refresh_detail()
+
+    def module_of(self, r):
+        """Zugeordnetes Modul einer LV-Anmeldung oder None. ECTS nennt RWTHonline nur am Modul, nicht je LV."""
+        study = self.study()
+        return self.course_module.get(study["studyId"], {}).get(str(r["course"]["id"])) if study else None
 
     def module_cell(self, r):
         """Zugeordnetes Modul einer LV-Anmeldung; ✎ = von Hand (Taste z), P = Prüfung hier (Taste p)."""
@@ -544,7 +550,7 @@ class RwthApp(App):
         if not study or study["studyId"] not in self.course_module:
             return ""
         cid = str(r["course"]["id"])
-        m = self.course_module[study["studyId"]].get(cid)
+        m = self.module_of(r)
         hand = " ✎" if cid in self.plan_store.course_overrides(study["studyId"]) else ""
         if self.has_exam(r):
             hand += f" [b {EXAM}]P[/]"
@@ -873,6 +879,7 @@ class RwthApp(App):
         lines = [f"## {val(c['courseTitle'])}", "",
                  f"**{c['courseNumber']['courseNumber']}** · {val(c['courseTypeDto']['courseTypeName'])} · {sws} SWS", "",
                  f"- Status: **{STATUS.get(status, status)}** – {r.get('requirementsCheckInfo') or ''}",
+                 *([f"- Modul: {escape(m.name)} – **{m.total} ECTS** (ganzes Modul)"] if (m := self.module_of(r)) else []),
                  f"- Gruppe: {r.get('courseGroupName') or ''}",
                  f"- Verfahren: {val(r.get('registrationProcedureName'))}",
                  f"- Anmeldung bis: {fmt_dt(r.get('registrationEnd'))}",
