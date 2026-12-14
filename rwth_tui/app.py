@@ -16,8 +16,8 @@ from textual.widgets.option_list import Option
 
 from . import farben
 from .api import SITE, NotLoggedIn, Rwth, RwthError, parallel
-from .plan import (Matcher, Module, PlanStore, add_terms, auto_exam_courses, build_modules, match_achievements, match_failed,
-                   match_registration, next_key, prev_key, sort_modules, suggest)
+from .plan import (Matcher, Module, PlanStore, add_terms, auto_exam_courses, build_modules, exam_credits, match_achievements, match_failed,
+                   match_registration, module_credits, next_key, prev_key, sort_modules, suggest)
 
 ALL = "alle"
 STATUS = {"FIX": "Fixplatz", "BW": "beworben", "VOE": "vorgemerkt"}
@@ -197,6 +197,7 @@ class RwthApp(App):
         self.studies, self.study_index = [], 0
         self.all_achievements, self.terms, self.current = [], [], None
         self.shown_achievements, self.regs, self.exams = [], [], []
+        self.exam_elements = {}  # {Prüfungs-id: [Studienplan-Knoten]}
         self.reg_cache, self.progress, self.loose_courses = {}, {}, {}
         self.course_terms, self.course_module = {}, {}  # je Studiengang: [(Semester, Anmeldungen)], {LV-id: Modul}
         self.modules, self.areas, self.plan_errors = {}, {}, {}
@@ -205,7 +206,7 @@ class RwthApp(App):
         self.detail_text, self.detail_timer = None, None
         self.query_one("#achievements", DataTable).add_columns("Semester", "Datum", "Note", "ECTS", "Leistung")
         self.query_one("#registrations", DataTable).add_columns("Art", "Status", "Abmelden bis", "Modul", "ECTS", "Lehrveranstaltung", "Gruppe")
-        self.query_one("#exams", DataTable).add_columns("Datum", "Prüfung", "Status")
+        self.query_one("#exams", DataTable).add_columns("Datum", "ECTS", "Prüfung", "Status")
         self.query_one("#plan", DataTable).add_columns("", "ECTS", "Uni", "LV", "Prüf.", "Modul")
         self.query_one("#terms", ListView).focus()
         self.action_refresh()
@@ -246,6 +247,8 @@ class RwthApp(App):
         linked = [s for s in studies if s.get("myStudyLink")]
         exams, *progress = parallel(api.registered_exams, *[lambda s=s: api.study_progress(s) for s in linked])
         self.call_from_thread(self.show_progress, {s["studyId"]: p for s, p in zip(linked, progress)})
+        self.exam_elements = dict(zip([e["id"] for e in exams],
+                                      parallel(*[lambda e=e: api.exam_elements(e) for e in exams]) if exams else []))
         self.call_from_thread(self.show_exams, exams)
         self.fetch_plan(self.study(), refresh=True)
 
@@ -275,6 +278,7 @@ class RwthApp(App):
                 self.current["key"])
         self.modules[study["studyId"]], self.areas[study["studyId"]] = modules, areas
         self.call_from_thread(self.fill_terms)
+        self.call_from_thread(self.show_exams, self.exams)  # die ECTS der Prüfungen stehen in den Modulen
 
     def count_attempts(self, modules, study_id):
         """Fehlversuche für bisher nicht bestandene Module aus der passenden Leistung holen (Worker-Thread)."""
@@ -535,14 +539,44 @@ class RwthApp(App):
             elif dereg:
                 dereg_text = f"[dim]{dereg_text}[/]"
             table.add_row(c["courseTypeDto"]["key"], STATUS.get(status, status), dereg_text, self.module_cell(r),
-                          str(m.total or "") if (m := self.module_of(r)) else "",
+                          self.reg_credits(r)[0],
                           escape(val(c["courseTitle"])), escape(r.get("courseGroupName") or ""))
         self.refresh_detail()
 
     def module_of(self, r):
-        """Zugeordnetes Modul einer LV-Anmeldung oder None. ECTS nennt RWTHonline nur am Modul, nicht je LV."""
+        """Zugeordnetes Modul einer LV-Anmeldung oder None."""
         study = self.study()
         return self.course_module.get(study["studyId"], {}).get(str(r["course"]["id"])) if study else None
+
+    def exam_credits(self, e):
+        """(ECTS, Teilprüfung laut Studienplan) einer angemeldeten Prüfung als Text, unbekannt ("", "")."""
+        found = exam_credits(self.modules.get(e.get("studyBasicInfoLibId")) or [], self.exam_elements.get(e["id"]) or [])
+        return (str(found[0] or ""), found[1]) if found else ("", "")
+
+    def reg_credits(self, r):
+        """(ECTS, Prüfungsname) zu einer LV-Anmeldung: aus der angemeldeten Prüfung, sonst aus der schon
+        abgelegten (Leistung desselben Semesters). Ohne Prüfung ("", "") – auch, wenn p sie hier abgewählt hat."""
+        cid = str(r["course"]["id"])
+        exam = self.auto_exams().get(cid)
+        if exam:
+            return self.exam_credits(exam) if self.has_exam(r) else ("", "")
+        a = self.taken_exam(r)
+        return (str(a.get("credits") or ""), achievement_title(a)) if a else ("", "")
+
+    def taken_exam(self, r):
+        """Abgelegte Prüfung (Leistung) zu einer LV-Anmeldung oder None: an derselben LV, sonst wie in
+        auto_exams() abgeglichen – dann nur Prüfungen, deren ECTS es im Modul der LV gibt."""
+        cid, m = str(r["course"]["id"]), self.module_of(r)
+        term = next((key for key, regs in self.course_terms.get((self.study() or {}).get("studyId"), []) if r in regs), None)
+        fitting, exams = module_credits(m) if m else set(), []
+        for a in self.study_achievements():
+            c = a.get("cpCourseLibDto") or {}
+            if a.get("achievementStatusType") != "FINAL" or a["semesterLibDto"]["key"] != term:
+                continue
+            if str(c.get("id")) == cid or a.get("credits") in fitting:
+                exams.append({"courseId": c.get("id"), "courseName": achievement_title(a), "achievement": a,
+                              "displayCourseNumber": (c.get("courseNumber") or {}).get("courseNumber")})
+        return (auto_exam_courses(exams, [r]).get(cid) or {}).get("achievement")
 
     def module_cell(self, r):
         """Zugeordnetes Modul einer LV-Anmeldung; ✎ = von Hand (Taste z), P = Prüfung hier (Taste p)."""
@@ -562,9 +596,9 @@ class RwthApp(App):
         table = self.query_one("#exams", DataTable)
         table.clear()
         for e in exams:
-            table.add_row(fmt_dt(e.get("examDate") or e.get("date") or e.get("examStart")),
-                          escape(val(e.get("courseTitle")) or val(e.get("title")) or val(e.get("examName")) or str(e.get("id", ""))),
-                          escape(str(e.get("registrationStatus") or e.get("status") or "")))
+            table.add_row(fmt_dt(e.get("examDate") or e.get("date") or e.get("examStart")), self.exam_credits(e)[0],
+                          escape(val(e.get("courseName")) or val(e.get("courseTitle")) or val(e.get("title")) or val(e.get("examName")) or str(e.get("id", ""))),
+                          "angemeldet" if e.get("registrationState") == "REGISTERED" else escape(str(e.get("registrationState") or "")))
         tab = self.query_one("#tabs", TabbedContent).get_tab("tab-exams")
         tab.label = f"Prüfungen ({len(exams)})" if exams else "Prüfungen"
         if self.regs:  # Prüfungs-LVs (P) hängen an den Prüfungsanmeldungen
@@ -728,10 +762,10 @@ class RwthApp(App):
             f"Prüfungen {passed} von {len(exams)} bestanden" + (f", in {chosen} LV geplant (p)" if chosen else "")]))
 
     def auto_exams(self):
-        """LV-ids mit automatisch zugeordneter angemeldeter Prüfung (je Prüfungssemester abgeglichen)."""
+        """{LV-id: Prüfung} mit automatisch zugeordneter angemeldeter Prüfung (je Prüfungssemester abgeglichen)."""
         key = (id(self.exams), tuple(sorted(self.reg_cache)))
         if getattr(self, "_auto_key", None) != key:
-            found = set()
+            found = {}
             for term_id, regs in list(self.reg_cache.items()):
                 exams = [e for e in self.exams if str(e.get("courseSemesterId")) == str(term_id)]
                 found |= auto_exam_courses(exams, regs or [])
@@ -876,10 +910,12 @@ class RwthApp(App):
         c = r["course"]
         status = r.get("courseGroupRegistrationStatusType", {}).get("key", "")
         sws = next((n.get("value") for n in r.get("courseNormConfigs", []) if n.get("key") == "SST"), "?")
+        credits, exam = self.reg_credits(r)
         lines = [f"## {val(c['courseTitle'])}", "",
                  f"**{c['courseNumber']['courseNumber']}** · {val(c['courseTypeDto']['courseTypeName'])} · {sws} SWS", "",
                  f"- Status: **{STATUS.get(status, status)}** – {r.get('requirementsCheckInfo') or ''}",
-                 *([f"- Modul: {escape(m.name)} – **{m.total} ECTS** (ganzes Modul)"] if (m := self.module_of(r)) else []),
+                 *([f"- Modul: {escape(m.name)}"] if (m := self.module_of(r)) else []),
+                 *([f"- ECTS: **{credits}** – {escape(exam)}"] if credits else ["- ECTS: – (keine Prüfung dazu gefunden)"]),
                  f"- Gruppe: {r.get('courseGroupName') or ''}",
                  f"- Verfahren: {val(r.get('registrationProcedureName'))}",
                  f"- Anmeldung bis: {fmt_dt(r.get('registrationEnd'))}",
