@@ -51,7 +51,7 @@ Eine abgelaufene Sitzung meldet das Programm still neu an. `rwth logout` löscht
 
 ## Benutzung
 
-`rwth` startet die Ansicht – sofort mit den zuletzt gespeicherten Daten, frische kommen parallel nach. Links wählt man ein Semester (oder „Gesamt“), rechts die Reiter.
+`rwth` startet die Ansicht – sofort mit den zuletzt gespeicherten Daten, frische kommen parallel nach. Links wählt man ein Semester (oder „Gesamt“; dort steht jeweils erreicht+geplant, z. B. 58+103/180 ECTS), rechts die Reiter.
 
 | Taste | |
 |---|---|
