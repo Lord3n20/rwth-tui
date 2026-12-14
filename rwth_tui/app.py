@@ -16,7 +16,7 @@ from textual.widgets.option_list import Option
 
 from . import farben
 from .api import SITE, NotLoggedIn, Rwth, RwthError, parallel
-from .plan import (Matcher, Module, PlanStore, add_terms, build_modules, match_achievements, match_failed,
+from .plan import (Matcher, Module, PlanStore, add_terms, auto_exam_courses, build_modules, match_achievements, match_failed,
                    match_registration, next_key, prev_key, sort_modules, suggest)
 
 ALL = "alle"
@@ -29,7 +29,7 @@ PLAN_ACTIONS = {"plan_later", "plan_earlier", "plan_remove", "toggle_uni", "togg
 AREA_PREFIXES = ("Wahlpflicht", "Pflicht", "Ergänzung", "Wahl", "Zusatz")
 ECTS_PER_TERM = 30  # Empfehlung der Uni: 30 ECTS je Semester
 BOOKED = "#d787ff"  # lila: Vorlesung/Seminar im Semester belegt
-EXAM = "#ffd700"  # gelb: in dieser LV wird die Prüfung abgelegt (Taste p)
+EXAM = "#ffd700"  # gelb: in dieser LV wird die Prüfung abgelegt (automatisch aus den Prüfungsanmeldungen, Taste p)
 PARTLY = "#5fd7af"  # türkis: schon ein Teil besucht/erreicht (z. B. 2 von 4 Seminaren), Rest läuft oder fehlt
 INDENT = "    "  # Module stehen eingerückt unter ihrer Semester-Überschrift
 
@@ -561,6 +561,8 @@ class RwthApp(App):
                           escape(str(e.get("registrationStatus") or e.get("status") or "")))
         tab = self.query_one("#tabs", TabbedContent).get_tab("tab-exams")
         tab.label = f"Prüfungen ({len(exams)})" if exams else "Prüfungen"
+        if self.regs:  # Prüfungs-LVs (P) hängen an den Prüfungsanmeldungen
+            self.show_registrations(self.selected_term() or self.current, self.regs)
         self.refresh_detail()
 
     def show_plan(self, keep=None):
@@ -719,9 +721,20 @@ class RwthApp(App):
             f"LV {before} besucht" + (f", {now} jetzt belegt" if now else "") + (f", {m.parts} verlangt" if m.parts else ""),
             f"Prüfungen {passed} von {len(exams)} bestanden" + (f", in {chosen} LV geplant (p)" if chosen else "")]))
 
+    def auto_exams(self):
+        """LV-ids mit automatisch zugeordneter angemeldeter Prüfung (je Prüfungssemester abgeglichen)."""
+        key = (id(self.exams), tuple(sorted(self.reg_cache)))
+        if getattr(self, "_auto_key", None) != key:
+            found = set()
+            for term_id, regs in list(self.reg_cache.items()):
+                exams = [e for e in self.exams if str(e.get("courseSemesterId")) == str(term_id)]
+                found |= auto_exam_courses(exams, regs or [])
+            self._auto_key, self._auto = key, found
+        return self._auto
+
     def has_exam(self, r):
         study = self.study()
-        return bool(study) and str(r["course"]["id"]) in self.plan_store.exam_courses(study["studyId"])
+        return bool(study) and self.plan_store.has_exam(study["studyId"], r["course"]["id"], self.auto_exams())
 
     def module_style(self, m, key=None):
         """Symbol und Farbe: grün bestanden, orange/rot 1/≥2 Fehlversuche, türkis teils fertig (LVs aus
@@ -866,7 +879,8 @@ class RwthApp(App):
                  f"- Abmeldung bis: {fmt_dt(r.get('deregistrationEnd'))}"
                  + ("" if r.get("deregistrationFlag") else " (nicht mehr möglich)"),
                  f"- Platzvergabe: {fmt_dt(r.get('allocationDate'))}",
-                 f"- Prüfung: " + ("**hier** (p nimmt es zurück)" if self.has_exam(r) else "nicht hier (p: hier ablegen)"),
+                 f"- Prüfung: " + (("**hier** (aus deiner Prüfungsanmeldung" if str(r["course"]["id"]) in self.auto_exams() else "**hier** (von Hand")
+                                   + ", p nimmt es zurück)" if self.has_exam(r) else "nicht hier (p: hier ablegen)"),
                  f"- Studium: {val((r.get('studyProgramme') or {}).get('displayName'))}",
                  "", "_o: im Browser (dort ab- oder ummelden)_"]
         return "\n".join(lines)
@@ -996,7 +1010,7 @@ class RwthApp(App):
         if not study or not self.regs or table.cursor_row >= len(self.regs):
             return
         r, row = self.regs[table.cursor_row], table.cursor_row
-        on = self.plan_store.toggle_exam(study["studyId"], r["course"]["id"])
+        on = self.plan_store.toggle_exam(study["studyId"], r["course"]["id"], self.auto_exams())
         self.notify(f"Prüfung {'hier' if on else 'nicht mehr hier'}: {val(r['course']['courseTitle'])}", timeout=3)
         self.show_registrations(self.selected_term() or self.current, self.regs)
         table.move_cursor(row=row)

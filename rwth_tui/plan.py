@@ -135,7 +135,8 @@ def sort_modules(modules):
 
 class PlanStore:
     """{studyId: {Modulnummer: Semesterschlüssel}} in ~/.config/rwth-tui/plan.json, dazu "_courses"
-    (LV → Modul von Hand) und "_exams" ({studyId: [LV-ids mit Prüfung]})."""
+    (LV → Modul von Hand), "_exams" ({studyId: [LV-ids mit Prüfung]}) und "_no_exams" (automatisch
+    zugeordnete Prüfung von Hand abgewählt)."""
 
     def __init__(self):
         try:
@@ -166,11 +167,30 @@ class PlanStore:
         """{LV-id} – LV-Anmeldungen, in denen die Modul(teil)prüfung abgelegt wird (Taste p)."""
         return set(self.data.get("_exams", {}).get(str(study_id), []))
 
-    def toggle_exam(self, study_id, course_id):
-        marked = self.exam_courses(study_id) ^ {str(course_id)}
-        self.data.setdefault("_exams", {})[str(study_id)] = sorted(marked)
+    def no_exam_courses(self, study_id):
+        """{LV-id} – automatisch erkannte Prüfungs-LVs, die per Taste p abgewählt wurden."""
+        return set(self.data.get("_no_exams", {}).get(str(study_id), []))
+
+    def has_exam(self, study_id, course_id, auto=()):
+        cid = str(course_id)
+        return cid in self.exam_courses(study_id) or cid in auto and cid not in self.no_exam_courses(study_id)
+
+    def toggle_exam(self, study_id, course_id, auto=()):
+        """Umschalten; bei automatisch erkannten LVs wird die Abwahl gemerkt, sonst die Wahl."""
+        cid, sid = str(course_id), str(study_id)
+        on, off = self.exam_courses(sid), self.no_exam_courses(sid)
+        if self.has_exam(sid, cid, auto):
+            on.discard(cid)
+            if cid in auto:
+                off.add(cid)
+        else:
+            off.discard(cid)
+            if cid not in auto:
+                on.add(cid)
+        self.data.setdefault("_exams", {})[sid] = sorted(on)
+        self.data.setdefault("_no_exams", {})[sid] = sorted(off)
         self._save()
-        return str(course_id) in marked
+        return self.has_exam(sid, cid, auto)
 
     def set(self, study_id, module, key):
         module.planned, module.suggested = key, False
@@ -307,3 +327,54 @@ def match_registration(matcher, r, title):
 def match_failed(modules, achievements, title):
     """{nicht bestandenes Modul: erste passende nicht bestandene Leistung}."""
     return {m: found[0] for m, found in match_achievements([m for m in modules if m.failed], achievements, title).items()}
+
+
+EXAM_GENERIC = ("prüfu", "klausu", "modul", "vorles", "hausar", "semina", "einfüh", "mündli", "übung", "teilpr", "fachpr",
+                "lehrst", "institu", "für", "und", "den", "zu", "einem", "der", "die", "in", "des")
+
+
+def _stems(text):
+    """Wortanfänge (6 Zeichen), ohne Allerweltswörter; Teilnummern wie in words()."""
+    numbers = {f"#{ROMAN.get(n, n)}" for n in re.findall(r"\b([1-9]|I{1,3}|IV|V)\b", text)}
+    stems = {w[:6] for w in re.findall(r"\w{4,}", text.lower()) if not w.startswith(EXAM_GENERIC)}
+    return stems, numbers
+
+
+def _faculty(number):
+    return str(number or "").split(".", 1)[0]
+
+
+def auto_exam_courses(exams, regs):
+    """{LV-id} der LV-Anmeldungen, zu denen eine angemeldete Prüfung gehört. RWTHonline verknüpft das nur, wenn
+    die Prüfung an der LV selbst hängt (gleiche courseId); sonst gibt es eine eigene Prüfungs-LV („71.PV00001
+    Prüfung zu den Vorlesungen Argumentationstheorie und Einführung in die Ethik“). Die gehört zu LVs desselben
+    Semesters und Fachbereichs (Nummer vor dem Punkt) mit gemeinsamen Wörtern; Wörter aus dem Namen des
+    Lehrstuhls zählen wenig, die Art (Seminar/Vorlesung) etwas, verschiedene Teilnummern schließen aus. Eine
+    Prüfung kann mehrere LVs abdecken, jede LV gehört zur bestpassenden Prüfung."""
+    ids = {str(r["course"]["id"]) for r in regs}
+    direct = {str(e.get("courseId")) for e in exams} & ids
+    best = {}
+    for e in exams:
+        if str(e.get("courseId")) in direct:
+            continue
+        name = val(e.get("courseName"))
+        mine, nums = _stems(name)
+        org, _ = _stems(val(e.get("organisationLibName")))
+        kind = name.lower()
+        for r in regs:
+            c, cid = r["course"], str(r["course"]["id"])
+            number = (c.get("courseNumber") or {}).get("courseNumber") if isinstance(c.get("courseNumber"), dict) else c.get("courseNumber")
+            if cid in direct or _faculty(number) != _faculty(e.get("displayCourseNumber")):
+                continue
+            theirs, their_nums = _stems(val(c.get("courseTitle")) + " " + val(r.get("registrationProcedureName")))
+            if nums and their_nums and not nums & their_nums:
+                continue
+            shared = mine & theirs
+            typ = ((c.get("courseTypeDto") or {}).get("key") or "").upper()
+            art = ("semina" in kind and typ == "SE") or ("vorles" in kind and typ == "VO")
+            if not (shared - org or shared and (art or nums & their_nums)):  # nur Lehrstuhl-Wörter reichen nicht
+                continue
+            score = sum(0.25 if w in org else 1 for w in shared) + 0.5 * len(nums & their_nums) + 0.5 * art
+            if score > best.get(cid, (0,))[0]:
+                best[cid] = (score, e.get("id"))
+    return direct | set(best)
