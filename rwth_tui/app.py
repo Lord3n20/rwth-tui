@@ -137,6 +137,12 @@ class ModulePicker(ModalScreen):
         self.dismiss(None)
 
 
+def done_plus_planned(done, planned, color="default"):
+    """„erreicht+geplant“ für die Übersicht links, rechtsbündig auf 6 Zeichen (Geplantes farbig)."""
+    plus = f"+{planned}" if planned else ""
+    return " " * (6 - len(f"{done}{plus}")) + f"[{color}]{done}[/]" + (f"[cyan]{plus}[/]" if plus else "")
+
+
 class RwthApp(App):
     TITLE = "RWTHonline"
     CSS = """
@@ -481,18 +487,18 @@ class RwthApp(App):
         ects, _ = summary(mine)
         lv.clear()
         regular = max((m.rec_terms[-1] for m in modules if m.rec_terms), default=6)  # Regelstudienzeit laut Uni-Plan
-        lv.append(ListItem(Label(f"[b]{'Gesamt':<16}{ects:>3}[/][dim]/{regular * ECTS_PER_TERM}[/]")))
+        planned = sum(self.planned_ects(t["key"]) for t in self.terms)
+        lv.append(ListItem(Label(f"[b]{'Gesamt':<16}{done_plus_planned(ects, planned)}[/]"
+                                 f"[dim]/{regular * ECTS_PER_TERM}[/]")))
         for t in self.terms:
             e, _ = summary([a for a in mine if a["semesterLibDto"]["key"] == t["key"]])
             planned = self.planned_ects(t["key"])
             mark = " [b yellow]●[/]" if t["id"] == self.current["id"] else ""
-            if t["key"] < self.current["key"]:  # abgeschlossenes Semester
-                right = f"[green]{e:>3}[/][dim]/{ECTS_PER_TERM}[/]"
-            elif e or planned:
-                number = f"{e + planned:>3}"
-                right = (f"[cyan]{number}[/]" if planned else number) + f"[dim]/{ECTS_PER_TERM}[/]"
+            if t["key"] <= self.current["key"] or e or planned:
+                right = done_plus_planned(e, planned, "green" if t["key"] < self.current["key"] else "default")
+                right += f"[dim]/{ECTS_PER_TERM}[/]"
             else:
-                right = "  –"
+                right = f"{'–':>6}"
             fs = self.fachsemester(t["key"])
             name = f"[green]{term_label(t['key']):<12}[/]" if t["key"] < self.current["key"] else f"{term_label(t['key']):<12}"
             lv.append(ListItem(Label(f"[dim]{fs:>2}.[/] {name}{right}{mark}")))
